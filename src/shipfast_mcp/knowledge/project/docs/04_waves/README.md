@@ -37,6 +37,8 @@ Mỗi wave có một thư mục `Wxx/` (hai chữ số). Mẫu ở `_template/`.
 
 Wave chốt thẳng (§4.2) vẫn có `README.md`, `2-scope.md`, `3-build.md`, `5-acceptance.md`; `1-discussion.md` chỉ cần bảng tổng hợp và lý do chốt thẳng.
 
+Tool `check` báo wave đã đóng mà thiếu file trong bảng trên; wave chốt thẳng được miễn `4-cleanup.md`. Trạng thái bắt đầu bằng một nhãn ở §1 hoặc Closed, On hold; phần ghi thêm đặt sau nhãn.
+
 ## 3. Mã và nơi ghi
 
 | Loại | Mã | Ghi ở đâu |
@@ -58,7 +60,7 @@ Wave chốt thẳng (§4.2) vẫn có `README.md`, `2-scope.md`, `3-build.md`, `
 | Phân tích hệ cũ, dự án nguồn | `nn` | `../00_analysis/` |
 | Thành phần, lệnh, contract giữa các phần | — | `../02_build/CONTRACTS.md` |
 
-Mỗi thông tin chỉ sống ở **một** chỗ; nơi khác chỉ dẫn mã hoặc đường dẫn. Tool `next_code` cấp mã kế tiếp để tránh trùng số.
+Mỗi thông tin chỉ sống ở **một** chỗ; nơi khác chỉ dẫn mã hoặc đường dẫn. Tool `next_code` cấp mã kế tiếp, tính cả nhánh và worktree khác trên máy; `git fetch` trước để thấy mã của máy khác. Tool `check` báo mã bị trùng.
 
 ## 4. Luật ở bước Discussion và Build
 

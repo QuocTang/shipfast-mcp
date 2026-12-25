@@ -62,6 +62,18 @@ def upgrade(
     return scaffold.upgrade(project_dir, dry_run)
 
 
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False})
+def confirm_merge(
+    project_dir: ProjectDir,
+    files: Annotated[list[str], Field(description="Đường dẫn tương đối của các file đã gộp, lấy từ `conflicts` của upgrade")],
+) -> dict:
+    """Xác nhận file xung đột của lần upgrade đã được gộp vào file thật và PO đã duyệt.
+
+    Gọi sau khi sửa file thật; lần upgrade sau lấy bản khung này làm gốc nên không báo lại xung đột cũ.
+    """
+    return scaffold.confirm_merge(project_dir, files)
+
+
 @mcp.tool(annotations={"readOnlyHint": True})
 def status(project_dir: ProjectDir) -> dict:
     """Trạng thái quy trình: phiên bản khung, bảng wave, wave đang mở và vấn đề chờ PO, backlog, quyết định giả định."""
@@ -77,7 +89,7 @@ def next_code(
     ],
     wave: Annotated[str, Field(description="Mã wave, ví dụ W03; chỉ cần cho mã trong wave")] = "",
 ) -> dict:
-    """Cấp mã kế tiếp (BL-012, W03-04, CR-W03-02, KT-005…) bằng cách quét hồ sơ, tránh trùng số."""
+    """Cấp mã kế tiếp (BL-012, W03-04, CR-W03-02, KT-005…) bằng cách quét hồ sơ, kể cả ở nhánh và worktree git khác trên máy, để tránh trùng số."""
     return project.next_code(project_dir, kind, wave)
 
 
@@ -145,8 +157,22 @@ def refresh_departments(
 
 @mcp.tool(annotations={"readOnlyHint": True})
 def check(project_dir: ProjectDir) -> dict:
-    """Kiểm hồ sơ: biến khung sót, link gãy, wave đóng thiếu rút kinh nghiệm hoặc còn vấn đề Chờ, bảng wave lệch, decision log lệch."""
+    """Kiểm hồ sơ: biến khung sót, link gãy, wave thiếu file, trạng thái không nhận ra hoặc lệch, wave đóng thiếu rút kinh nghiệm
+    hoặc còn vấn đề Chờ, trùng mã, decision log lệch. `known` là số vấn đề đã ghi nhận là nợ cũ, không tính là lỗi."""
     return project.check(project_dir)
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True})
+def accept_known_issues(
+    project_dir: ProjectDir,
+    reason: Annotated[str, Field(description="Lý do PO chấp nhận, ví dụ: hồ sơ cũ trước khi nâng lên 0.2.4")],
+    dry_run: Annotated[bool, Field(description="true: chỉ liệt kê, không ghi file")] = True,
+) -> dict:
+    """Ghi nhận mọi vấn đề hiện có của check là nợ cũ, để check chỉ báo vấn đề mới. Chỉ ghi khi PO đã duyệt danh sách.
+
+    Chạy dry_run trước và trình PO. Không dùng để bỏ qua lỗi của wave đang làm.
+    """
+    return project.accept_known_issues(project_dir, reason, dry_run)
 
 
 @mcp.tool(annotations={"readOnlyHint": True})

@@ -15,6 +15,7 @@
 | D-012 | Site tài liệu HTML tĩnh trong `site/`, Tailwind biên dịch trước, đăng qua GitHub Pages; trình bày mô hình, MCP là một công cụ | Hiệu lực | 2026-10-14 |
 | D-013 | Ngân sách ngữ cảnh là luật của quy trình; bộ phận chọn model theo việc | Hiệu lực | 2026-10-14 |
 | D-014 | Bộ phận tự mang model, mức suy nghĩ, kỷ luật riêng; quy trình không phụ thuộc profile bên ngoài | Hiệu lực | 2026-10-15 |
+| D-015 | `check` báo mọi sai lệch của hồ sơ; lỗi cũ chỉ được bỏ qua khi PO ghi nhận là nợ | Hiệu lực | 2026-12-25 |
 | D-011 | Bộ phận lập theo dự án từ W01, nhận việc theo lĩnh vực; Orchestrator chỉ điều phối | Hiệu lực | 2026-10-13 |
 
 ## D-001 — Runtime
@@ -35,7 +36,7 @@ Skill tự kích hoạt theo mô tả nên giữ luật quy trình trong suốt 
 
 ## D-005 — Nâng cấp
 
-Dự án commit `.shipfast/manifest.json` (phiên bản, biến, loại file) và `.shipfast/base/` (bản khung lần trước của file `managed`). `upgrade` so ba bản bằng `git merge-file`. File `seed` (bảng wave, backlog, decision log, thiết kế…) không bị thay đổi. File dự án đã xoá không bị tạo lại.
+Dự án commit `.shipfast/manifest.json` (phiên bản, biến, loại file) và `.shipfast/base/` (bản khung lần trước của file `managed`). `upgrade` so ba bản bằng `git merge-file`. File `seed` (bảng wave, backlog, decision log, thiết kế…) không bị thay đổi. File dự án đã xoá không bị tạo lại. File xung đột giữ bản gốc cũ và nằm ở mục `behind` của manifest; bản khung mới chờ ở `.shipfast/incoming/`, chỉ thành bản gốc khi `confirm_merge` xác nhận.
 
 ## D-006 — Release
 
@@ -72,3 +73,7 @@ Phân tích transcript thật (transcora, vibe-ai-insights, 13–14/10/2026): ch
 ## D-014 — Model, mức suy nghĩ, kỷ luật riêng của bộ phận
 
 Bộ phận quyết định cả ai làm lẫn làm thế nào, để quy trình dùng được độc lập, không cần profile agent bên ngoài. File `dept-<mã>.md` ghi `model`, `effort` (trường frontmatter của subagent Claude Code, giá trị `low`…`max`) và mục "Kỷ luật riêng của bộ phận"; `create_department` nhận `model`, `effort`, `discipline`; `refresh_departments` giữ ba giá trị này. Đây là mặc định của bộ phận; việc khác mặc định thì Orchestrator truyền `model`, `effort` khi gọi subagent theo bảng "Model và mức suy nghĩ theo việc" ở `knowledge/project/docs/ORGANIZATION.md` §5.1. Nguồn: https://code.claude.com/docs/en/sub-agents (mục Supported frontmatter fields).
+
+## D-015 — Kiểm hồ sơ và nợ cũ
+
+`check` không bỏ qua trường hợp thiếu dữ liệu: thiếu file, nhãn trạng thái lạ và mã trùng đều là lỗi. Lỗi có từ trước được ghi vào `.shipfast/known-issues.json` bằng `accept_known_issues` kèm lý do, sau khi PO duyệt; không viết bù hồ sơ cho wave đã đóng. Xung đột nâng cấp không được ghi nhận là nợ. `next_code` chỉ đọc dữ liệu git có trên máy, không fetch; mã trùng giữa các máy do `check` phát hiện sau khi gộp nhánh.

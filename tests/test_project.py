@@ -1,3 +1,5 @@
+import subprocess
+
 import pytest
 
 from shipfast_mcp import project as proj
@@ -140,3 +142,118 @@ def test_refresh_department_from_older_template(project):
     agent.write_text(current[:start] + current[current.index("## Ngân sách ngữ cảnh"):])
     proj.refresh_departments(str(project), dry_run=False)
     assert agent.read_text() == current
+
+
+def _set_state(project, state, wave="W01"):
+    """Đổi trạng thái của một wave ở cả README và bảng wave."""
+    for rel in (f"docs/04_waves/{wave}/README.md", "docs/04_waves/WAVES.md"):
+        path = project / rel
+        path.write_text(path.read_text().replace("🗣️ Discussion |", f"{state} |"))
+
+
+@pytest.mark.parametrize(
+    ("label", "key"),
+    [
+        ("✅ Đóng ([Build](https://example.com))", "Closed"),
+        ("🚀 Closed (PO chốt đóng 2026-10-17)", "Closed"),
+        ("🚀 Đã đóng", "Closed"),
+        ("🔨 Build phần 1 (Đóng băng giao diện)", "Build"),
+        ("🗣️ Discussion; W05-13 🔨 Build lô 1", "Discussion"),
+        ("Chờ đóng", "Chờ đóng"),
+    ],
+)
+def test_state_key_uses_leading_label(label, key):
+    assert proj._state_key(label) == key
+
+
+def test_closed_label_dong(project):
+    _set_state(project, "✅ Đóng")
+    assert proj.status(str(project))["open_waves"] == []
+    issues = proj.check(str(project))["issues"]
+    assert "trang_thai_khong_ro" not in issues and "trang_thai_lech" not in issues
+    assert issues["dong_wave_thieu_rut_kinh_nghiem"] == ["W01"]
+
+
+def test_check_reports_unknown_state(project):
+    _set_state(project, "🎉 Hoàn thành")
+    assert proj.check(str(project))["issues"]["trang_thai_khong_ro"] == [
+        "W01: README «🎉 Hoàn thành» / WAVES.md «🎉 Hoàn thành»"
+    ]
+
+
+def test_check_closed_wave_missing_files(project):
+    _set_state(project, "🚀 Closed")
+    wave = project / "docs/04_waves/W01"
+    (wave / "README.md").unlink()
+    assert proj.check(str(project))["issues"]["wave_thieu_file"] == [
+        "W01: README.md, 2-scope.md, 3-build.md, 4-cleanup.md, 5-acceptance.md"
+    ]
+    assert proj.status(str(project))["open_waves"] == []
+
+
+def test_direct_wave_does_not_need_cleanup(project):
+    readme = project / "docs/04_waves/W01/README.md"
+    readme.write_text(readme.read_text().replace("| PO chốt |", "| Chốt thẳng (nhỏ) |"))
+    _set_state(project, "🚀 Closed")
+    assert proj.check(str(project))["issues"]["wave_thieu_file"] == ["W01: 2-scope.md, 3-build.md, 5-acceptance.md"]
+
+
+def test_check_duplicate_codes(project):
+    waves = project / "docs/04_waves/WAVES.md"
+    waves.write_text(waves.read_text() + "| PO-01 | 2026-10-21 | A | — | — |\n| PO-01 | 2026-10-22 | B | — | — |\n")
+    backlog = project / "docs/04_waves/BACKLOG.md"
+    backlog.write_text(
+        backlog.read_text() + "| BL-001 | A | — | — |\n\n| Mã cũ | Việc | Mã mới |\n|---|---|---|\n| BL-001 | A | BL-002 |\n"
+    )
+    decisions = project / "docs/05_decisions"
+    (decisions / "SP-001-a.md").write_text("# SP-001\n")
+    (decisions / "SP-001-b.md").write_text("# SP-001\n")
+    assert proj.check(str(project))["issues"]["trung_ma"] == [
+        "PO-01: 2 dòng trong docs/04_waves/WAVES.md",
+        "SP-001: 2 file trong docs/05_decisions/",
+    ]
+
+
+def _git(root, *args):
+    subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True, capture_output=True
+    )
+
+
+def test_next_code_sees_other_branches_and_worktrees(project, tmp_path_factory):
+    waves = project / "docs/04_waves/WAVES.md"
+    _git(project, "init", "-b", "main")
+    _git(project, "add", "-A")
+    _git(project, "commit", "-m", "khung")
+    _git(project, "checkout", "-b", "khac")
+    waves.write_text(waves.read_text() + "| PO-07 | 2026-10-21 | A | — | — |\n")
+    proj.new_decision(str(project), "KT", "A", "a")
+    _git(project, "add", "-A")
+    _git(project, "commit", "-m", "nhanh khac")
+    _git(project, "checkout", "main")
+    assert "PO-07" not in waves.read_text()
+    assert proj.next_code(str(project), "PO")["code"] == "PO-08"
+    assert proj.next_code(str(project), "KT")["code"] == "KT-002"
+
+    other = tmp_path_factory.mktemp("wt") / "wt"
+    _git(project, "worktree", "add", str(other), "-b", "wt")
+    proj.open_wave(str(other), "Song song", "Mục tiêu")
+    assert proj.next_code(str(project), "W")["code"] == "W03"
+
+
+def test_accept_known_issues_hides_old_only(project):
+    _set_state(project, "🚀 Closed")
+    before = proj.check(str(project))["issues"]
+    assert proj.accept_known_issues(str(project), "hồ sơ cũ")["accepted"] == before
+    assert not proj.check(str(project))["ok"]
+    pending = project / ".shipfast/pending/CLAUDE.md"
+    pending.parent.mkdir()
+    pending.write_text("x")
+    report = proj.accept_known_issues(str(project), "hồ sơ cũ", dry_run=False)
+    assert report["excluded"] == {"xung_dot_nang_cap": ["CLAUDE.md"]}
+    (project / "docs/05_decisions/SP-009-orphan.md").write_text("# SP-009\n")
+    result = proj.check(str(project))
+    assert result["issues"] == {"quyet_dinh_thieu_muc_luc": ["SP-009"], "xung_dot_nang_cap": ["CLAUDE.md"]}
+    assert result["known"]["wave_thieu_file"] == 1
+    with pytest.raises(ValueError, match="reason"):
+        proj.accept_known_issues(str(project), " ")

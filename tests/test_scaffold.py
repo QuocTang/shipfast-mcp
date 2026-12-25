@@ -119,6 +119,32 @@ def test_upgrade_conflict_keeps_project_file(project, monkeypatch, tmp_path_fact
     assert not (project / ".shipfast/pending").exists()
 
 
+def test_confirm_merge_stops_repeated_conflict(project, monkeypatch, tmp_path_factory):
+    from shipfast_mcp import project as proj
+
+    claude = project / "CLAUDE.md"
+    line = "Chưa có tài liệu hoặc quyết định cho việc cần làm thì hỏi PO, không tự đặt luật."
+    claude.write_text(claude.read_text().replace(line, "Phiên bản của dự án."))
+    _new_template(monkeypatch, tmp_path_factory.mktemp("k"), "CLAUDE.md", lambda t: t.replace(line, "Phiên bản của khung."))
+    scaffold.upgrade(str(project), dry_run=False)
+    assert proj.status(str(project))["files_behind"] == {"CLAUDE.md": __version__}
+
+    pending = (project / ".shipfast/pending/CLAUDE.md").read_text()
+    merged = claude.read_text().replace("Phiên bản của dự án.", "Bản gộp của cả hai.")
+    claude.write_text(pending)
+    with pytest.raises(ValueError, match="dấu xung đột"):
+        scaffold.confirm_merge(str(project), ["CLAUDE.md"])
+    claude.write_text(merged)
+    with pytest.raises(ValueError, match="không có xung đột"):
+        scaffold.confirm_merge(str(project), ["CLAUDE.md", "docs/README.md"])
+    assert scaffold.confirm_merge(str(project), ["CLAUDE.md"]) == {"confirmed": ["CLAUDE.md"], "remaining": []}
+
+    assert not (project / ".shipfast/pending").exists() and not (project / ".shipfast/incoming").exists()
+    assert "files_behind" not in proj.status(str(project))
+    assert not scaffold.upgrade(str(project), dry_run=False).get("conflicts")
+    assert claude.read_text() == merged
+
+
 def test_upgrade_never_touches_seed(project, monkeypatch, tmp_path_factory):
     waves = project / "docs/04_waves/WAVES.md"
     waves.write_text("dữ liệu của dự án\n")

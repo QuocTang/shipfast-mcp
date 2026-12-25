@@ -21,6 +21,8 @@ STATE_DIR = ".shipfast"
 MANIFEST = f"{STATE_DIR}/manifest.json"
 BASE_DIR = f"{STATE_DIR}/base"
 PENDING_DIR = f"{STATE_DIR}/pending"
+INCOMING_DIR = f"{STATE_DIR}/incoming"
+CONFLICT_MARKERS = ("<<<<<<< du-an", ">>>>>>> shipfast-moi")
 WAVES_BOARD = "docs/04_waves/WAVES.md"
 W01_ROW = "| W01 | Orchestrator | Khởi tạo dự án | 🗣️ Discussion | Khung quy trình, stack đã chốt, khung code chạy được | — | — | [W01/](W01/README.md) |"
 
@@ -176,7 +178,8 @@ def upgrade(project_dir: str, dry_run: bool = True) -> dict:
 
     File "managed": dự án chưa sửa thì thay bằng bản mới; dự án đã sửa thì three-way merge
     (bản gốc lần trước, bản dự án, bản mới). Gộp xung đột thì không đụng file của dự án,
-    ghi bản có dấu xung đột vào `.shipfast/pending/<đường dẫn>` để người quyết.
+    ghi bản có dấu xung đột vào `.shipfast/pending/<đường dẫn>` để người quyết, giữ bản khung mới ở
+    `.shipfast/incoming/` và ghi file vào mục `behind` của manifest tới khi `confirm_merge` xác nhận.
     File "seed" không bao giờ bị thay. File khung mới thì tạo.
     Ném ValueError khi dự án chưa scaffold.
     """
@@ -189,9 +192,14 @@ def upgrade(project_dir: str, dry_run: bool = True) -> dict:
     report = Report(dry_run=dry_run, project_dir=str(root), version_from=manifest.get("version"))
     files_meta: dict[str, str] = dict(manifest.get("files", {}))
     bases: dict[str, str] = {}
+    was_behind: dict[str, str] = manifest.get("behind", {})
+    behind: dict[str, str] = {}
     pending_root = root / PENDING_DIR
-    if not dry_run and pending_root.exists():
-        shutil.rmtree(pending_root)
+    incoming_root = root / INCOMING_DIR
+    if not dry_run:
+        for old in (pending_root, incoming_root):
+            if old.exists():
+                shutil.rmtree(old)
 
     for tf in list_files(manifest.get("mode", "init")):
         new = content_of(tf, variables)
@@ -232,8 +240,10 @@ def upgrade(project_dir: str, dry_run: bool = True) -> dict:
         merged, conflict = _merge3(current, base if base is not None else "", new)
         if conflict:
             report.conflicts.append(tf.target)
+            behind[tf.target] = was_behind.get(tf.target) or manifest.get("version") or "?"
             if not dry_run:
                 _write(pending_root / tf.target, merged)
+                _write(incoming_root / tf.target, new)
             continue
         report.merged.append(tf.target)
         bases[tf.target] = new
@@ -244,10 +254,55 @@ def upgrade(project_dir: str, dry_run: bool = True) -> dict:
     if report.conflicts:
         report.notes.append(
             "Xung đột: mở `.shipfast/pending/<file>`, chọn nội dung giữa các dấu <<<<<<< du-an / >>>>>>> shipfast-moi, "
-            "chép vào file thật, rồi chạy lại upgrade. File thật chưa bị đổi."
+            "chép vào file thật, rồi gọi confirm_merge cho file đó. File thật chưa bị đổi."
         )
     if not dry_run:
         manifest["version"] = __version__
         manifest["files"] = files_meta
+        _set_behind(manifest, behind)
         _save_state(root, manifest, bases)
     return report.as_dict()
+
+
+def _set_behind(manifest: dict, behind: dict[str, str]) -> None:
+    """Ghi danh sách file chưa gộp xong (đường dẫn, phiên bản khung còn giữ) vào manifest; rỗng thì bỏ mục này."""
+    manifest.pop("behind", None)
+    if behind:
+        manifest["behind"] = behind
+
+
+def confirm_merge(project_dir: str, files: list[str]) -> dict:
+    """Xác nhận các file xung đột đã được gộp vào file thật, để lần nâng cấp sau không báo lại.
+
+    files: đường dẫn tương đối như trong `conflicts` của báo cáo upgrade.
+    Trả file đã xác nhận và file còn chờ. Ném ValueError khi dự án chưa scaffold, danh sách rỗng,
+    file không có xung đột đang chờ, hoặc file thật không tồn tại hay còn dấu xung đột; khi đó không file nào bị đổi.
+    """
+    root = resolve_project(project_dir)
+    manifest = load_manifest(root)
+    if manifest is None:
+        raise ValueError("Dự án chưa scaffold shipfast; dùng tool scaffold trước")
+    if not files:
+        raise ValueError("Cần ít nhất một file để xác nhận")
+    behind = dict(manifest.get("behind", {}))
+    bases: dict[str, str] = {}
+    for rel in files:
+        incoming = root / INCOMING_DIR / rel
+        if rel not in behind or not incoming.exists():
+            raise ValueError(f"{rel} không có xung đột đang chờ; chạy upgrade để lấy danh sách hiện tại")
+        target = root / rel
+        if not target.exists():
+            raise ValueError(f"Không tìm thấy {rel}")
+        if any(marker in target.read_text(encoding="utf-8") for marker in CONFLICT_MARKERS):
+            raise ValueError(f"{rel} còn dấu xung đột")
+        bases[rel] = incoming.read_text(encoding="utf-8")
+    for rel in bases:
+        del behind[rel]
+    _set_behind(manifest, behind)
+    _save_state(root, manifest, bases)
+    for state_dir in (root / PENDING_DIR, root / INCOMING_DIR):
+        for rel in bases:
+            (state_dir / rel).unlink(missing_ok=True)
+        if not behind and state_dir.exists():
+            shutil.rmtree(state_dir)
+    return {"confirmed": list(bases), "remaining": sorted(behind)}

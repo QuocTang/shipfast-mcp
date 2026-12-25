@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import re
+import unicodedata
+from collections import Counter
 from datetime import date
 from pathlib import Path
 
 from . import __version__
-from .scaffold import PENDING_DIR, load_manifest, resolve_project
+from .gitrefs import other_texts
+from .scaffold import PENDING_DIR, STATE_DIR, load_manifest, resolve_project
 from .templates import DEPARTMENT, render
 
 WAVES_DIR = "docs/04_waves"
@@ -19,6 +23,7 @@ DECISIONS_INDEX = f"{DECISIONS_DIR}/README.md"
 ORGANIZATION = "docs/ORGANIZATION.md"
 DEPARTMENTS_DIR = "docs/departments"
 AGENTS_DIR = ".claude/agents"
+KNOWN_ISSUES = f"{STATE_DIR}/known-issues.json"
 DEPT_CODE_RE = re.compile(r"^[A-Z][A-Z0-9]{1,11}$")
 
 WAVE_RE = re.compile(r"^W(\d{2,})$")
@@ -28,7 +33,7 @@ WAVE_KINDS = {"ISSUE", "P", "CR", "Q", "CL", "QA"}
 MODES = {"po": "PO chốt", "direct": "Chốt thẳng", "delegated": "Delegation"}
 # Tiêu đề bảng wave; "| Đợt" là nhãn của bản 0.1.x, dự án cũ vẫn giữ trong file dữ liệu.
 WAVES_HEADER = ("| Wave", "| Đợt")
-# Nhãn trạng thái hiện hành, kèm nhãn tương đương của bản 0.1.x.
+# Nhãn trạng thái hiện hành, kèm các nhãn tương đương được chấp nhận.
 STATES = {
     "Intake": ("Intake", "Gom việc"),
     "Discussion": ("Discussion", "Thảo luận"),
@@ -37,8 +42,11 @@ STATES = {
     "Cleanup": ("Cleanup", "Dọn dẹp"),
     "Acceptance": ("Acceptance", "Nghiệm thu"),
     "On hold": ("On hold", "Tạm hoãn"),
-    "Closed": ("Closed", "Đã đóng"),
+    "Closed": ("Closed", "Đã đóng", "Đóng"),
 }
+WAVE_FILES = ("README.md", "1-discussion.md", "2-scope.md", "3-build.md", "4-cleanup.md", "5-acceptance.md")
+CLEANUP_FILE = "4-cleanup.md"
+DIRECT_MODE = "Chốt thẳng"
 
 
 def _read(root: Path, rel: str) -> str:
@@ -72,6 +80,30 @@ def _table_rows(text: str, header_startswith: str | tuple[str, ...]) -> list[lis
     return rows
 
 
+def _code_tables(text: str) -> list[list[str]]:
+    """Các mã ở cột đầu của từng bảng có tiêu đề cột đầu đúng là "Mã"; bảng khác (ví dụ "Mã cũ") bỏ qua."""
+    tables: list[list[str]] = []
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if not re.match(r"^\|\s*Mã\s*\|", line):
+            continue
+        codes = []
+        for row in lines[i + 2 :]:
+            if not row.startswith("|"):
+                break
+            code = _cell_code(row.strip("|").split("|")[0])
+            if code:
+                codes.append(code)
+        tables.append(codes)
+    return tables
+
+
+def _cell_code(cell: str) -> str:
+    """Mã trong một ô bảng, bỏ link và ký hiệu định dạng; ô không chỉ chứa một mã thì trả chuỗi rỗng."""
+    text = re.sub(r"^\[([^\]]+)\]\([^)]*\)$", r"\1", cell.strip()).strip("`* ")
+    return text if re.fullmatch(r"[A-Z]+-\d+|W\d{2,}", text) else ""
+
+
 def _norm_wave(wave: str) -> str:
     wave = wave.strip().upper()
     if not wave.startswith("W"):
@@ -83,24 +115,31 @@ def _norm_wave(wave: str) -> str:
 
 
 def _code_corpus(root: Path, kind: str) -> str:
-    """Gom văn bản ở đúng nơi ghi của từng loại mã (README.md §3), bỏ qua ví dụ trong tài liệu quy trình."""
+    """Gom văn bản ở đúng nơi ghi của từng loại mã (README.md §3), kể cả ở nhánh và worktree khác trên máy.
+
+    Bỏ qua ví dụ trong tài liệu quy trình.
+    """
     if kind in DECISION_KINDS:
         dec = root / DECISIONS_DIR
         names = " ".join(p.name for p in dec.glob("*.md")) if dec.exists() else ""
-        index = " ".join(r[0] for r in _table_rows(_read(root, DECISIONS_INDEX), "| Mã") if r)
+        indexes = [_read(root, DECISIONS_INDEX), *other_texts(root, [DECISIONS_INDEX])]
+        index = " ".join(r[0] for text in indexes for r in _table_rows(text, "| Mã") if r)
         return names + "\n" + index
     if kind in ("PO", "OPS", "HOTFIX"):
-        return _read(root, WAVES_FILE)
+        return "\n".join([_read(root, WAVES_FILE), *other_texts(root, [WAVES_FILE])])
     waves = "\n".join(
         p.read_text(encoding="utf-8", errors="ignore")
         for w in _wave_dirs(root)
         for p in (root / WAVES_DIR / w).rglob("*.md")
     )
-    return "\n".join([_read(root, BACKLOG_FILE), _read(root, WAVES_FILE), waves])
+    others = other_texts(root, [BACKLOG_FILE, WAVES_FILE])
+    return "\n".join([_read(root, BACKLOG_FILE), _read(root, WAVES_FILE), waves, *others])
 
 
 def next_code(project_dir: str, kind: str, wave: str = "") -> dict:
     """Cấp mã kế tiếp theo hệ mã của quy trình (docs/04_waves/README.md §3).
+
+    Tính cả mã đã dùng ở nhánh và worktree khác trên máy; không fetch từ remote.
 
     kind toàn dự án: BL, FB, SP, KT, QT, OPS, HOTFIX, PO (việc PO giao ngoài wave), W (wave mới).
     kind trong wave (cần wave): ISSUE (Wxx-nn), P (Wxx-Pnn), CR, Q, CL, QA.
@@ -110,7 +149,8 @@ def next_code(project_dir: str, kind: str, wave: str = "") -> dict:
     kind = kind.strip().upper()
     if kind == "W":
         nums = [int(WAVE_RE.match(d).group(1)) for d in _wave_dirs(root)]
-        nums += [int(r[0][1:]) for r in _table_rows(_read(root, WAVES_FILE), WAVES_HEADER) if r and WAVE_RE.match(r[0])]
+        boards = [_read(root, WAVES_FILE), *other_texts(root, [WAVES_FILE])]
+        nums += [int(r[0][1:]) for text in boards for r in _table_rows(text, WAVES_HEADER) if r and WAVE_RE.match(r[0])]
         return {"code": f"W{max(nums, default=0) + 1:02d}"}
     if kind in GLOBAL_KINDS:
         width = 2 if kind in ("OPS", "HOTFIX", "PO") else 3
@@ -137,7 +177,8 @@ def next_code(project_dir: str, kind: str, wave: str = "") -> dict:
         if wave_dir.exists()
         else ""
     )
-    return {"code": fmt.format(n=_max_number(wave_text, pattern) + 1)}
+    others = other_texts(root, [f"{WAVES_DIR}/{w}/{name}" for name in WAVE_FILES])
+    return {"code": fmt.format(n=_max_number("\n".join([wave_text, *others]), pattern) + 1)}
 
 
 def status(project_dir: str) -> dict:
@@ -157,16 +198,20 @@ def status(project_dir: str) -> dict:
         return result
     if manifest.get("version") != __version__:
         result["hint"] = "Có phiên bản khung mới; chạy tool upgrade (dry_run) để xem thay đổi."
+    behind = manifest.get("behind", {})
+    if behind:
+        result["files_behind"] = behind
+        result["hint"] = "Lần nâng khung trước còn file chưa gộp xong; gộp vào file thật rồi gọi tool confirm_merge."
     waves = []
     for row in _table_rows(_read(root, WAVES_FILE), WAVES_HEADER):
         if len(row) >= 4 and row[0]:
             waves.append({"wave": row[0], "lead": row[1], "name": row[2], "state": row[3]})
     result["waves"] = waves
+    board = {w["wave"]: w["state"] for w in waves}
     open_waves = []
     for w in _wave_dirs(root):
         readme = _read(root, f"{WAVES_DIR}/{w}/README.md")
-        m = re.search(r"^\| Trạng thái \| (.+?) \|", readme, re.M)
-        state = m.group(1) if m else "?"
+        state = _card_value(readme, "Trạng thái") or board.get(w, "?")
         if _state_key(state) == "Closed":
             continue
         discussion = _read(root, f"{WAVES_DIR}/{w}/1-discussion.md")
@@ -309,13 +354,64 @@ LINK_RE = re.compile(r"\]\(([^)#\s]+)(?:#[^)]*)?\)")
 
 
 def check(project_dir: str) -> dict:
-    """Kiểm hồ sơ quy trình, trả danh sách vấn đề theo nhóm.
+    """Kiểm hồ sơ quy trình, trả các vấn đề theo nhóm, trừ những vấn đề đã ghi nhận là nợ cũ.
 
-    Nhóm: biến khung còn sót, link nội bộ gãy, wave đã đóng thiếu rút kinh nghiệm,
-    wave đã đóng còn vấn đề "Chờ", trạng thái wave lệch giữa bảng wave và README wave,
-    mục lục quyết định lệch file, xung đột nâng cấp chưa xử lý.
+    Trả {"ok", "issues"}; có nợ cũ còn tồn tại thì thêm "known" là số vấn đề theo nhóm.
     """
     root = resolve_project(project_dir)
+    known = _load_known_issues(root)
+    issues: dict[str, list[str]] = {}
+    known_count: dict[str, int] = {}
+    for group, items in _collect_issues(root).items():
+        new = [item for item in items if item not in known.get(group, [])]
+        if new:
+            issues[group] = new
+        if len(new) < len(items):
+            known_count[group] = len(items) - len(new)
+    result: dict = {"ok": not issues, "issues": issues}
+    if known_count:
+        result["known"] = known_count
+    return result
+
+
+def accept_known_issues(project_dir: str, reason: str, dry_run: bool = True) -> dict:
+    """Ghi mọi vấn đề hiện có của `check` thành nợ cũ ở `.shipfast/known-issues.json`, thay danh sách trước đó.
+
+    Xung đột nâng cấp không được ghi nhận là nợ. Trả danh sách ghi nhận và phần bị loại.
+    Ném ValueError khi thiếu lý do hoặc dự án chưa scaffold.
+    """
+    root = resolve_project(project_dir)
+    if load_manifest(root) is None:
+        raise ValueError("Dự án chưa scaffold shipfast; dùng tool scaffold trước")
+    if not reason.strip():
+        raise ValueError("Cần reason: lý do PO chấp nhận các vấn đề này là nợ cũ")
+    issues = _collect_issues(root)
+    excluded = issues.pop(CONFLICT_GROUP, [])
+    report: dict = {"dry_run": dry_run, "accepted": issues}
+    if excluded:
+        report["excluded"] = {CONFLICT_GROUP: excluded}
+    if not dry_run:
+        data = {"date": date.today().isoformat(), "reason": reason.strip(), "issues": issues}
+        (root / KNOWN_ISSUES).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        report["file"] = KNOWN_ISSUES
+    return report
+
+
+def _load_known_issues(root: Path) -> dict[str, list[str]]:
+    path = root / KNOWN_ISSUES
+    return json.loads(path.read_text(encoding="utf-8")).get("issues", {}) if path.exists() else {}
+
+
+CONFLICT_GROUP = "xung_dot_nang_cap"
+
+
+def _collect_issues(root: Path) -> dict[str, list[str]]:
+    """Mọi vấn đề của hồ sơ theo nhóm, chưa trừ nợ cũ.
+
+    Nhóm: biến khung còn sót, link nội bộ gãy, wave thiếu file, trạng thái wave không nhận ra hoặc lệch,
+    wave đã đóng thiếu rút kinh nghiệm hoặc còn vấn đề "Chờ", trùng mã, mục lục quyết định lệch file,
+    xung đột nâng cấp chưa xử lý.
+    """
     issues: dict[str, list[str]] = {}
 
     def add(group: str, item: str) -> None:
@@ -336,16 +432,25 @@ def check(project_dir: str) -> dict:
                 add("link_gay", f"{rel} → {link}")
 
     waves_table = {r[0]: r[3] for r in _table_rows(_read(root, WAVES_FILE), WAVES_HEADER) if len(r) >= 4}
-    for w in _wave_dirs(root):
+    wave_dirs = _wave_dirs(root)
+    for w in sorted({*wave_dirs, *(c for c in waves_table if WAVE_RE.match(c))}):
         readme = _read(root, f"{WAVES_DIR}/{w}/README.md")
-        m = re.search(r"^\| Trạng thái \| (.+?) \|", readme, re.M)
-        state = m.group(1).strip() if m else ""
+        state = _card_value(readme, "Trạng thái")
         table_state = waves_table.get(w)
+        unknown = [f"{place} «{s}»" for place, s in (("README", state), ("WAVES.md", table_state)) if s and not _is_known_state(s)]
         if table_state is None:
             add("wave_thieu_trong_bang", w)
-        elif state and _state_key(state) != _state_key(table_state):
+        if unknown:
+            add("trang_thai_khong_ro", f"{w}: {' / '.join(unknown)}")
+        elif not state and not table_state:
+            add("trang_thai_khong_ro", f"{w}: chưa ghi trạng thái")
+        elif state and table_state and _state_key(state) != _state_key(table_state):
             add("trang_thai_lech", f"{w}: README «{state}» / WAVES.md «{table_state}»")
-        if _state_key(state) == "Closed":
+        closed = "Closed" in (_state_key(state), _state_key(table_state or ""))
+        missing = _missing_wave_files(root, w, readme, closed) if closed or w in wave_dirs else []
+        if missing:
+            add("wave_thieu_file", f"{w}: {', '.join(missing)}")
+        if closed:
             acceptance = _read(root, f"{WAVES_DIR}/{w}/5-acceptance.md")
             retro = _table_rows(acceptance, "| Tốt")
             if not any(any(c for c in r) for r in retro):
@@ -354,6 +459,9 @@ def check(project_dir: str) -> dict:
             waiting = [r[0] for r in _table_rows(discussion, "| Mã") if r and r[-1].startswith("Chờ") and r[0].startswith(w)]
             if waiting:
                 add("dong_wave_con_cho", f"{w}: {', '.join(waiting)}")
+
+    for item in _duplicate_codes(root):
+        add("trung_ma", item)
 
     index_codes = {re.sub(r"\[([^\]]+)\].*", r"\1", r[0]) for r in _table_rows(_read(root, DECISIONS_INDEX), "| Mã") if r}
     dec_dir = root / DECISIONS_DIR
@@ -368,16 +476,56 @@ def check(project_dir: str) -> dict:
     if pending.exists():
         for p in pending.rglob("*"):
             if p.is_file():
-                add("xung_dot_nang_cap", p.relative_to(pending).as_posix())
-    return {"ok": not issues, "issues": issues}
+                add(CONFLICT_GROUP, p.relative_to(pending).as_posix())
+    return issues
+
+
+def _card_value(readme: str, label: str) -> str:
+    """Giá trị của một mục trong bảng đầu README wave; không có thì trả chuỗi rỗng."""
+    m = re.search(rf"^\| {label} \| (.+?) \|", readme, re.M)
+    return m.group(1).strip() if m else ""
+
+
+def _missing_wave_files(root: Path, wave: str, readme: str, closed: bool) -> list[str]:
+    """File hồ sơ còn thiếu: wave đang mở cần README; wave đã đóng cần đủ file, chế độ chốt thẳng được miễn 4-cleanup."""
+    required = WAVE_FILES if closed else WAVE_FILES[:1]
+    direct = _card_value(readme, "Chế độ chốt").startswith(DIRECT_MODE)
+    return [
+        name for name in required if not (root / WAVES_DIR / wave / name).exists() and not (direct and name == CLEANUP_FILE)
+    ]
+
+
+def _duplicate_codes(root: Path) -> list[str]:
+    """Các mã được cấp cho nhiều dòng trong một file sổ hoặc nhiều file quyết định."""
+    waves_text = _read(root, WAVES_FILE)
+    wave_codes = [_cell_code(r[0]) for r in _table_rows(waves_text, WAVES_HEADER) if r]
+    dec_dir = root / DECISIONS_DIR
+    file_codes = ["-".join(p.name.split("-")[:2]) for p in dec_dir.glob("[A-Z][A-Z]-[0-9]*.md")] if dec_dir.exists() else []
+    sources = [
+        (WAVES_FILE, "dòng", wave_codes + sum(_code_tables(waves_text), [])),
+        (BACKLOG_FILE, "dòng", sum(_code_tables(_read(root, BACKLOG_FILE)), [])),
+        (DECISIONS_INDEX, "dòng", sum(_code_tables(_read(root, DECISIONS_INDEX)), [])),
+        (f"{DECISIONS_DIR}/", "file", file_codes),
+    ]
+    return [
+        f"{code}: {n} {unit} trong {place}"
+        for place, unit, codes in sources
+        for code, n in sorted(Counter(c for c in codes if c).items())
+        if n > 1
+    ]
 
 
 def _state_key(state: str) -> str:
-    """Quy nhãn trạng thái (mới hoặc của bản 0.1.x) về khoá hiện hành; không khớp thì trả nguyên."""
+    """Quy nhãn trạng thái về khoá hiện hành theo phần chữ đứng đầu, bỏ biểu tượng; không khớp thì trả nguyên."""
+    text = re.sub(r"^[\W_]+", "", unicodedata.normalize("NFC", state)).casefold()
     for key, labels in STATES.items():
-        if any(label in state for label in labels):
+        if any(re.match(rf"{re.escape(label.casefold())}\b", text) for label in labels):
             return key
     return state
+
+
+def _is_known_state(state: str) -> bool:
+    return _state_key(state) in STATES
 
 
 def create_department(

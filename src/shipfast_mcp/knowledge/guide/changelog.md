@@ -1,5 +1,16 @@
 # Ghi chú phát hành
 
+## 0.2.4
+
+- `status`, `check` nhận nhãn "Đóng" là wave đã đóng. Trạng thái được đọc theo nhãn đứng đầu; nhãn không nhận ra được báo ở nhóm `trang_thai_khong_ro`.
+- `check` báo wave thiếu file (`wave_thieu_file`), kể cả khi thiếu `README.md` của wave; wave chốt thẳng được miễn `4-cleanup.md`.
+- `check` báo mã trùng (`trung_ma`) trong bảng wave, việc ngoài wave, backlog, decision log.
+- `next_code` tính cả mã đã dùng ở nhánh và worktree git khác trên máy; không tự fetch.
+- Tool mới `confirm_merge`: xác nhận file xung đột đã gộp xong, để lần `upgrade` sau không báo lại. `status` liệt kê file chưa gộp ở `files_behind`.
+- Tool mới `accept_known_issues`: ghi nhận lỗi hồ sơ hiện có là nợ cũ ở `.shipfast/known-issues.json`; `check` chỉ báo lỗi mới và trả số nợ cũ ở `known`.
+
+Sau khi nâng cấp, `check` có thể báo lỗi ở các wave đã đóng mà trước đây không báo. Xử lý theo bước 8 của skill `shipfast-upgrade`.
+
 ## 0.2.3
 
 - Subagent bộ phận có `effort` (mức suy nghĩ mặc định) trong frontmatter và mục "Kỷ luật riêng của bộ phận"; `create_department` nhận thêm `effort`, `discipline`; `refresh_departments` giữ model, effort, kỷ luật riêng.
