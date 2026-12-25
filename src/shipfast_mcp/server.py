@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from fastmcp import FastMCP
-from fastmcp.server.providers.skills import SkillsDirectoryProvider
+from fastmcp.skills.provider import SkillsDirectoryProvider
 from pydantic import Field
 
 from . import __version__, project, scaffold
@@ -26,7 +26,7 @@ Mọi tool ghi file nhận `project_dir` là đường dẫn tuyệt đối tớ
 ProjectDir = Annotated[str, Field(description="Đường dẫn tuyệt đối tới gốc repo dự án")]
 
 mcp = FastMCP("shipfast", instructions=INSTRUCTIONS, version=__version__)
-mcp.add_provider(SkillsDirectoryProvider(roots=SKILLS))
+mcp.add_provider(SkillsDirectoryProvider([SKILLS]))
 
 GUIDE_TOPICS = {p.stem: p for p in sorted(GUIDES.glob("*.md"))}
 

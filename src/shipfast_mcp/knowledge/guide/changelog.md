@@ -1,5 +1,9 @@
 # Ghi chú phát hành
 
+## 0.2.5
+
+- Chuyển sang `fastmcp.skills.provider` vì FastMCP thông báo gỡ thành phần cũ ở bản 4.3; giới hạn FastMCP trong dòng 4.2. Quy trình và khung tài liệu không đổi so với 0.2.4.
+
 ## 0.2.4
 
 - `status`, `check` nhận nhãn "Đóng" là wave đã đóng. Trạng thái được đọc theo nhãn đứng đầu; nhãn không nhận ra được báo ở nhóm `trang_thai_khong_ro`.

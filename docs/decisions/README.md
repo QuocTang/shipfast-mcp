@@ -20,7 +20,7 @@
 
 ## D-001 — Runtime
 
-Python ≥ 3.12, FastMCP 4.x (hỗ trợ cả đặc tả `2026-07-28` lẫn client cũ), lệnh `shipfast-mcp`, chạy qua `uvx`. Transport stdio vì tool cần ghi file trên máy dev.
+Python ≥ 3.12, FastMCP 4.2.x, chặn dưới 4.3 vì bản phụ của FastMCP có thể gỡ API; nâng giới hạn sau khi chạy test với bản mới (hỗ trợ cả đặc tả `2026-07-28` lẫn client cũ), lệnh `shipfast-mcp`, chạy qua `uvx`. Transport stdio vì tool cần ghi file trên máy dev.
 
 ## D-002 — Nguồn tri thức
 
